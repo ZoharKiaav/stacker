@@ -1,7 +1,10 @@
-﻿export const VKLOUD_AUDIT_ACTIONS = [
+export const VKLOUD_AUDIT_ACTIONS = [
 	"create",
 	"update",
 	"delete",
+	"download",
+	"export",
+	"import",
 	"deploy",
 	"cancel",
 	"redeploy",
@@ -61,6 +64,9 @@ export const VKLOUD_AUDIT_RESOURCE_TYPES = [
 	"provisioningOperation",
 	"billingService",
 	"credential",
+	"ai",
+	"sandbox",
+	"telemetryProvider",
 ] as const;
 
 export type VkloudAuditAction = (typeof VKLOUD_AUDIT_ACTIONS)[number];
