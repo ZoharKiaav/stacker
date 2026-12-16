@@ -3,6 +3,13 @@ name: Hotfix Cherry-Pick
 on:
   pull_request_target:
     types: [closed, labeled]
+  workflow_dispatch:
+    inputs:
+      validation_only:
+        description: Validate workflow checkout and repository access only
+        required: true
+        default: true
+        type: boolean
 
 concurrency:
   group: hotfix-to-main
@@ -10,42 +17,88 @@ concurrency:
 
 jobs:
   cherry-pick:
-    if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'hotfix')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.merged == true &&
+        contains(github.event.pull_request.labels.*.name, 'hotfix')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
+
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.HOTFIX_PUSH_TOKEN }}
+          token: ${{ github.token }}
 
-      - name: Cherry-pick fix to main
+      - name: Validate hotfix workflow
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CURRENT_BRANCH="$(git branch --show-current)"
+          CURRENT_COMMIT="$(git rev-parse HEAD)"
+
+          if [ "$CURRENT_BRANCH" != "main" ]; then
+            echo "ERROR: Expected main but found $CURRENT_BRANCH" >&2
+            exit 1
+          fi
+
+          if [ -z "$CURRENT_COMMIT" ]; then
+            echo "ERROR: Could not resolve the checked-out commit." >&2
+            exit 1
+          fi
+
+          echo "Branch: $CURRENT_BRANCH"
+          echo "Commit: $CURRENT_COMMIT"
+          echo "Working-tree entries: $(git status --short | wc -l)"
+          echo "Hotfix workflow validation passed."
+
+      - name: Cherry-pick merged hotfix to main
+        if: github.event_name == 'pull_request_target'
+        shell: bash
         env:
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-          git config user.name "Dokploy Bot"
-          git config user.email "bot@dokploy.com"
-          SHA="$MERGE_SHA"
-          if [ "$(git rev-list --parents -n1 "$SHA" | wc -w)" -gt 2 ]; then
-            git cherry-pick -x -m 1 "$SHA"
-          else
-            git cherry-pick -x "$SHA"
-          fi
-          git commit --amend -m "$(git log -1 --format=%B)" -m "[skip ci]"
-          git push origin main
+          set -euo pipefail
 
-      - name: Sync cherry-pick back into canary
-        run: |
           git config user.name "Dokploy Bot"
           git config user.email "bot@dokploy.com"
-          git fetch origin canary main
-          git checkout -B canary origin/canary
-          if ! git merge origin/main -m "chore: sync hotfix from main into canary [skip ci]"; then
-            git merge --abort
-            echo "::error::Could not auto-sync the hotfix into canary (real conflict, not just history divergence). Merge main into canary manually to avoid a conflict on the next release PR."
+
+          if [ -z "$MERGE_SHA" ]; then
+            echo "ERROR: Merge commit SHA is unavailable." >&2
             exit 1
           fi
-          git push origin canary
+
+          git fetch origin main
+          git checkout main
+          git reset --hard origin/main
+
+          if git merge-base --is-ancestor "$MERGE_SHA" origin/main; then
+            echo "Merge commit is already present on main."
+            echo "Cherry-pick required: No"
+            exit 0
+          fi
+
+          PARENT_COUNT="$(
+            git rev-list --parents -n 1 "$MERGE_SHA" |
+            awk '{ print NF - 1 }'
+          )"
+
+          if [ "$PARENT_COUNT" -gt 1 ]; then
+            git cherry-pick -x -m 1 "$MERGE_SHA"
+          else
+            git cherry-pick -x "$MERGE_SHA"
+          fi
+
+          git commit \
+            --amend \
+            -m "$(git log -1 --format=%B)" \
+            -m "[skip ci]"
+
+          git push origin main
